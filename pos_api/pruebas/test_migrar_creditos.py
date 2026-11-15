@@ -13,6 +13,18 @@ CREATE TABLE clientes (id INTEGER PRIMARY KEY, nombre TEXT, tipo_documento TEXT,
     direccion TEXT, telefono TEXT, email TEXT, activo INTEGER, limite_credito REAL, dias_credito INTEGER);
 CREATE TABLE creditos (id INTEGER PRIMARY KEY, cliente_id INTEGER, tipo TEXT, monto REAL, fecha TEXT,
     fecha_vencimiento TEXT, venta_id INTEGER, metodo_pago TEXT, sesion_id INTEGER, notas TEXT, cargo_id INTEGER);
+CREATE TABLE productos (id INTEGER PRIMARY KEY, nombre TEXT);
+CREATE TABLE combos (id INTEGER PRIMARY KEY, nombre TEXT);
+CREATE TABLE insumos (id INTEGER PRIMARY KEY, nombre TEXT);
+CREATE TABLE detalle_venta (id INTEGER PRIMARY KEY, venta_id INTEGER, producto_id INTEGER, combo_id INTEGER,
+    insumo_id INTEGER, cantidad REAL, precio_unit REAL, subtotal REAL);
+INSERT INTO productos VALUES (1, 'Gaseosa'), (2, 'Perro  caliente');
+INSERT INTO combos VALUES (1, 'Combo amigos');
+INSERT INTO insumos VALUES (1, 'Queso');
+-- Venta 11: 2 gaseosas en dos líneas, un perro, un combo, queso extra y una línea sin artículo.
+INSERT INTO detalle_venta VALUES (1, 11, 1, NULL, NULL, 1, 0, 0), (2, 11, 2, NULL, NULL, 1, 0, 0),
+    (3, 11, 1, NULL, NULL, 1, 0, 0), (4, 11, NULL, 1, NULL, 1, 0, 0), (5, 11, NULL, NULL, 1, 0.5, 0, 0),
+    (6, 11, NULL, NULL, NULL, 1, 0, 0);
 """
 
 
@@ -55,7 +67,8 @@ def test_lee_solo_lo_pendiente(vieja):
     assert (ana.tipo, ana.documento, ana.saldo) == ("13", doc, Decimal(11000))
     # El abono suelto paga el que vence primero (el de julio); el ligado, su cargo.
     assert [(c.id, c.pendiente) for c in ana.cargos] == [(1, 5000), (2, 6000)]
-    assert ana.cargos[0].nota() == "Sistema anterior: venta #11 (quedaban $5.000 de $8.000)"
+    assert ana.cargos[0].nota() == ("Sistema anterior: venta #11: 2× Gaseosa, Perro caliente, Combo amigos, "
+                                    "0,5× Queso (quedaban $5.000 de $8.000)")
     assert ana.cargos[1].nota() == "Sistema anterior: saldo que venía de antes"
 
 
@@ -149,3 +162,22 @@ def test_sin_cedula_encuentra_al_que_ya_la_tiene(vieja, bd):
         assert migrar(bd, clientes)[0]["accion"] == "ya existía (por nombre)"
     assert bd.execute("SELECT numero_identificacion FROM terceros WHERE id = %s", (tid,)).fetchone() == {
         "numero_identificacion": doc + "7"}
+
+
+def test_unir_manda_el_fiado_a_otro_nombre(vieja, bd):
+    ruta, s, _ = vieja
+    tid = bd.execute("INSERT INTO terceros (nombre) VALUES (%s) RETURNING id", (f"Ana Zárate {s}",)).fetchone()["id"]
+    with bd.transaction():
+        r = migrar(bd, leer_pendientes(ruta)[0], {f"ana {s}": f"Ana Zárate {s}"})
+    assert r[0]["accion"] == f"unido a Ana Zárate {s}"
+    assert bd.execute("SELECT saldo FROM v_saldos_clientes WHERE cliente_id = %s", (tid,)).fetchone() == {"saldo": 11000}
+
+
+def test_unir_con_nombres_que_no_existen(vieja, bd):
+    ruta, s, _ = vieja
+    clientes, _ = leer_pendientes(ruta)
+    with pytest.raises(ErrorNegocio, match="no hay un cliente con deuda"):
+        migrar(bd, clientes, {"Nadie": f"Ana {s}"})
+    with pytest.raises(ErrorNegocio, match="no existe un cliente llamado"):
+        with bd.transaction():
+            migrar(bd, clientes, {f"Ana {s}": f"Nadie {s}"})

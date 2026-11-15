@@ -12,10 +12,15 @@ nuevo (mismo documento o, sin documento, mismo nombre) se usa ese; si no, se
 crea. Un cliente al que ya se le pasó su fiado se salta, así que correrlo dos
 veces no duplica nada.
 
+La nota de cada cargo dice de qué venta salió y qué se compró. Con --unir
+"Viejo=Nuevo" el fiado de un cliente viejo va a un cliente que ya existe con
+otro nombre (se puede repetir).
+
 Sin --aplicar solo muestra lo que haría (lo hace todo y lo deshace al final):
 
     ELG_DATABASE_URL=... python -m pos_api.migrar_creditos elg_pos.db
     ELG_DATABASE_URL=... python -m pos_api.migrar_creditos elg_pos.db --aplicar
+    ... elg_pos.db --unir "Juan Pablo=Juan Pablo Zarate" --aplicar
 """
 import argparse
 import re
@@ -32,7 +37,7 @@ from pos_api.auditoria import auditar
 from pos_api.config import DATABASE_URL, ZONA_HORARIA
 from pos_api.db import migraciones_pendientes
 from pos_api.errores import ErrorNegocio
-from pos_api.servicios.comun import normalizar_documento, pesos, tipo_identificacion_id
+from pos_api.servicios.comun import normalizar_documento, pesos, sin_tildes, tipo_identificacion_id
 
 # Las notas de los cargos pasados empiezan así: marcan al cliente como ya migrado.
 MARCA = "Sistema anterior"
@@ -41,6 +46,8 @@ OMITIR = re.compile(r"^\s*(eliminar|mesa)\b", re.IGNORECASE)
 # Tipos de documento del sistema viejo → código DIAN.
 TIPOS = {"CC": "13", "CE": "22", "TI": "12", "NIT": "31"}
 CENTAVO = Decimal("0.01")
+# Lo comprado que se copia en la nota del cargo, como mucho.
+MAX_COMPRO = 250
 
 
 @dataclass
@@ -52,12 +59,15 @@ class Cargo:
     vence: str
     venta_id: int | None
     notas: str | None
+    compro: str | None = None  # lo que se llevó en esa venta: "2× Gaseosa, Perro caliente"
 
     def nota(self) -> str:
         if self.venta_id is not None:
             origen = f"venta #{self.venta_id}"
             if self.notas:
                 origen += f", {self.notas}"
+            if self.compro:
+                origen += f": {self.compro}"
         else:
             origen = self.notas or "cargo manual"
         if origen.startswith("Saldo de fiado migrado"):
@@ -110,6 +120,32 @@ def _documento(tipo_viejo: str, numero: str | None) -> tuple[str | None, str | N
     return (None, None) if set(numero) <= {"0", "-"} else (tipo, numero)
 
 
+def _cantidad(valor: float) -> str:
+    return str(int(valor)) if float(valor).is_integer() else f"{valor:g}".replace(".", ",")
+
+
+def _leer_compras(vieja, cargos: list[Cargo]) -> None:
+    """Llena cargo.compro con lo que se llevó en su venta ("2× Gaseosa,
+    Perro caliente"). Las líneas sin artículo (inscripciones) no salen."""
+    por_venta: dict[int, dict[str, float]] = {}
+    for r in vieja.execute(
+            """SELECT d.venta_id, COALESCE(p.nombre, cb.nombre, i.nombre) AS nombre, d.cantidad
+                 FROM detalle_venta d
+                 LEFT JOIN productos p ON p.id = d.producto_id
+                 LEFT JOIN combos cb ON cb.id = d.combo_id
+                 LEFT JOIN insumos i ON i.id = d.insumo_id
+                WHERE COALESCE(p.nombre, cb.nombre, i.nombre) IS NOT NULL
+                ORDER BY d.venta_id, d.id"""):
+        items = por_venta.setdefault(r["venta_id"], {})
+        nombre = " ".join(r["nombre"].split())
+        items[nombre] = items.get(nombre, 0) + r["cantidad"]
+    for cargo in cargos:
+        items = por_venta.get(cargo.venta_id)
+        if items:
+            texto = ", ".join(n if q == 1 else f"{_cantidad(q)}× {n}" for n, q in items.items())
+            cargo.compro = texto if len(texto) <= MAX_COMPRO else texto[:MAX_COMPRO - 1].rstrip(", ") + "…"
+
+
 def leer_pendientes(ruta: str) -> tuple[list[Cliente], list[str]]:
     """Clientes con fiado pendiente en la base vieja, cada uno con sus cargos
     pendientes. Los abonos ligados a un cargo se descuentan de ese cargo; los
@@ -136,6 +172,8 @@ def leer_pendientes(ruta: str) -> tuple[list[Cliente], list[str]]:
             cargos[r["id"]] = (r["cliente_id"], Cargo(
                 id=r["id"], monto=_dinero(r["monto"]), pendiente=_dinero(r["monto"]), fecha=r["fecha"],
                 vence=vence, venta_id=r["venta_id"], notas=_texto(r["notas"])))
+
+        _leer_compras(vieja, [c for _, c in cargos.values()])
 
         abonos = vieja.execute(
             "SELECT * FROM creditos WHERE tipo = 'abono' ORDER BY cargo_id IS NULL, fecha, id").fetchall()
@@ -185,23 +223,46 @@ def _buscar_tercero(conn, cliente: Cliente):
                                "CONSUMIDOR FINAL o del propio negocio.")
         if fila:
             return fila["id"], "documento"
+    tercero_id = _por_nombre(conn, cliente.nombre, solo_sin_documento=bool(cliente.documento))
+    return (tercero_id, "nombre") if tercero_id else (None, None)
+
+
+def _por_nombre(conn, nombre: str, solo_sin_documento: bool = False):
+    """El tercero con ese nombre (sin tildes, mayúsculas ni espacios de más),
+    None si no hay; dos con el mismo nombre es un error."""
     filas = conn.execute(
-        f"""SELECT t.id FROM terceros t
-             WHERE btrim(regexp_replace(normalizar(t.nombre), '\\s+', ' ', 'g')) = normalizar(%s)
-               AND (%s::text IS NULL OR t.numero_identificacion IS NULL) AND {protegidos}""",
-        (cliente.nombre, cliente.documento)).fetchall()
+        """SELECT t.id FROM terceros t
+            WHERE btrim(regexp_replace(normalizar(t.nombre), '\\s+', ' ', 'g')) = normalizar(%s)
+              AND (NOT %s OR t.numero_identificacion IS NULL)
+              AND NOT t.es_consumidor_final AND t.id NOT IN (SELECT tercero_id FROM empresa)""",
+        (" ".join(nombre.split()), solo_sin_documento)).fetchall()
     if len(filas) > 1:
-        raise ErrorNegocio(f"Hay {len(filas)} terceros llamados «{cliente.nombre}»: no sé a cuál pasarle el fiado.")
-    return (filas[0]["id"], "nombre") if filas else (None, None)
+        raise ErrorNegocio(f"Hay {len(filas)} terceros llamados «{nombre}»: no sé a cuál pasarle el fiado.")
+    return filas[0]["id"] if filas else None
 
 
-def migrar(conn, clientes: list[Cliente]) -> list[dict]:
-    """Crea clientes y cargos. conn dentro de una transacción. Retorna una
-    fila de resumen por cliente."""
+def _clave(nombre: str) -> str:
+    return " ".join(sin_tildes(nombre).split())
+
+
+def migrar(conn, clientes: list[Cliente], unir: dict[str, str] | None = None) -> list[dict]:
+    """Crea clientes y cargos. conn dentro de una transacción. unir = {nombre
+    viejo: nombre de un tercero que ya existe} para mandar allá su fiado.
+    Retorna una fila de resumen por cliente."""
+    unir = {_clave(k): v for k, v in (unir or {}).items()}
+    sin_usar = set(unir) - {_clave(c.nombre) for c in clientes}
+    if sin_usar:
+        raise ErrorNegocio(f"--unir: no hay un cliente con deuda llamado {', '.join(sorted(sin_usar))}.")
     resumen = []
     en_esta_corrida = set()  # dos filas viejas de la misma persona suman, no se saltan
     for cliente in clientes:
-        tercero_id, por = _buscar_tercero(conn, cliente)
+        destino = unir.get(_clave(cliente.nombre))
+        if destino:
+            tercero_id, por = _por_nombre(conn, destino), f"unido a {destino}"
+            if tercero_id is None:
+                raise ErrorNegocio(f"--unir: no existe un cliente llamado «{destino}».")
+        else:
+            tercero_id, por = _buscar_tercero(conn, cliente)
         fila = {"nombre": cliente.nombre, "saldo": cliente.saldo, "cargos": len(cliente.cargos)}
         if tercero_id is not None and tercero_id not in en_esta_corrida and conn.execute(
                 "SELECT EXISTS (SELECT 1 FROM cargos_credito WHERE cliente_id = %s AND notas LIKE %s) AS ya",
@@ -223,8 +284,9 @@ def migrar(conn, clientes: list[Cliente]) -> list[dict]:
                     "terceros", tercero_id)
             fila["accion"] = "nuevo"
         else:
-            if por == "nombre" and cliente.documento:
-                conn.execute("UPDATE terceros SET tipo_identificacion_id = %s, numero_identificacion = %s WHERE id = %s",
+            if por != "documento" and cliente.documento:
+                conn.execute("""UPDATE terceros SET tipo_identificacion_id = %s, numero_identificacion = %s
+                                 WHERE id = %s AND numero_identificacion IS NULL""",
                              (tipo_identificacion_id(conn, cliente.tipo), cliente.documento, tercero_id))
             actual = conn.execute("SELECT limite_credito, activo FROM clientes WHERE tercero_id = %s FOR UPDATE",
                                   (tercero_id,)).fetchone()
@@ -238,7 +300,7 @@ def migrar(conn, clientes: list[Cliente]) -> list[dict]:
             auditar(conn, None, "cliente",
                     f"Fiado del sistema anterior para {cliente.nombre} (ya existía, encontrado por {por}; cupo {pesos(cupo)})",
                     "terceros", tercero_id)
-            fila["accion"] = f"ya existía (por {por})"
+            fila["accion"] = por if destino else f"ya existía (por {por})"
             if actual is not None and not actual["activo"]:
                 fila["accion"] += ", OJO: está desactivado"
 
@@ -258,7 +320,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Pasa el fiado pendiente del sistema anterior (elg_pos.db).")
     parser.add_argument("base_vieja", help="ruta a elg_pos.db")
     parser.add_argument("--aplicar", action="store_true", help="guardar (sin esto solo muestra lo que haría)")
+    parser.add_argument("--unir", action="append", default=[], metavar="VIEJO=NUEVO",
+                        help="mandar el fiado del cliente viejo VIEJO al cliente NUEVO que ya existe")
     args = parser.parse_args()
+    if any("=" not in u for u in args.unir):
+        sys.exit('--unir va así: --unir "Nombre viejo=Nombre en el sistema nuevo"')
+    unir = dict(tuple(x.strip() for x in u.split("=", 1)) for u in args.unir)
 
     if not DATABASE_URL:
         sys.exit("Falta ELG_DATABASE_URL.")
@@ -274,7 +341,7 @@ def main() -> None:
                          options=f"-c TimeZone={ZONA_HORARIA}") as conn:
         try:
             with conn.transaction(force_rollback=not args.aplicar):
-                resumen = migrar(conn, clientes)
+                resumen = migrar(conn, clientes, unir)
         except ErrorNegocio as exc:
             sys.exit(f"No se guardó nada: {exc}")
 

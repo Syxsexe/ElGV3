@@ -168,9 +168,11 @@ def leer_pendientes(ruta: str) -> tuple[list[Cliente], list[str]]:
 
 
 def _buscar_tercero(conn, cliente: Cliente):
-    """Tercero existente para el cliente: por documento, o por nombre entre
-    los que no tienen documento (alguien registrado en el POS nuevo sin
-    cédula). Nunca CONSUMIDOR FINAL ni el propio negocio."""
+    """Tercero existente para el cliente: por documento, o si no por nombre.
+    Si el cliente viejo tiene documento, el nombre solo sirve contra
+    terceros sin documento (un homónimo con otra cédula es otra persona); si
+    no tiene, contra cualquiera (el cajero pudo registrarlo ya con cédula).
+    Nunca CONSUMIDOR FINAL ni el propio negocio."""
     protegidos = "NOT t.es_consumidor_final AND t.id NOT IN (SELECT tercero_id FROM empresa)"
     if cliente.documento:
         fila = conn.execute(
@@ -186,8 +188,8 @@ def _buscar_tercero(conn, cliente: Cliente):
     filas = conn.execute(
         f"""SELECT t.id FROM terceros t
              WHERE btrim(regexp_replace(normalizar(t.nombre), '\\s+', ' ', 'g')) = normalizar(%s)
-               AND t.numero_identificacion IS NULL AND {protegidos}""",
-        (cliente.nombre,)).fetchall()
+               AND (%s::text IS NULL OR t.numero_identificacion IS NULL) AND {protegidos}""",
+        (cliente.nombre, cliente.documento)).fetchall()
     if len(filas) > 1:
         raise ErrorNegocio(f"Hay {len(filas)} terceros llamados «{cliente.nombre}»: no sé a cuál pasarle el fiado.")
     return (filas[0]["id"], "nombre") if filas else (None, None)

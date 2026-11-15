@@ -135,3 +135,17 @@ def test_abono_ligado_que_sobra_pasa_a_otros_cargos(tmp_path):
     con.close()
     (caro,), _ = leer_pendientes(str(ruta))
     assert (caro.documento, [(c.id, c.pendiente, c.vence) for c in caro.cargos]) == (None, [(2, 4000, "2026-09-01")])
+
+
+def test_sin_cedula_encuentra_al_que_ya_la_tiene(vieja, bd):
+    """Sin cédula en la base vieja: el cajero pudo registrarlo ya con cédula."""
+    ruta, s, doc = vieja
+    tid = bd.execute("""INSERT INTO terceros (nombre, tipo_identificacion_id, numero_identificacion)
+                        SELECT %s, id, %s FROM tipos_identificacion WHERE codigo = '13' RETURNING id""",
+                     (f"Ana {s}", doc + "7")).fetchone()["id"]
+    clientes, _ = leer_pendientes(ruta)
+    clientes[0].documento = clientes[0].tipo = None
+    with bd.transaction():
+        assert migrar(bd, clientes)[0]["accion"] == "ya existía (por nombre)"
+    assert bd.execute("SELECT numero_identificacion FROM terceros WHERE id = %s", (tid,)).fetchone() == {
+        "numero_identificacion": doc + "7"}

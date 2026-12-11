@@ -78,6 +78,25 @@ const SIGLA = { 11: "RC", 12: "TI", 13: "CC", 21: "TE", 22: "CE", 31: "NIT", 41:
 const documento = (tipo, numero, dv) =>
   numero ? `${SIGLA[tipo] || "Doc."} ${numero}${dv != null ? `-${dv}` : ""}` : "";
 const fila = (izq, der, clase = "") => `<div class="fila ${clase}"><span>${izq}</span><span>${der}</span></div>`;
+const fechaHora = (d) => `${esc(d.toLocaleDateString("es-CO"))} ${esc(d.toLocaleTimeString("es-CO", { hour: "2-digit", minute: "2-digit" }))}`;
+
+// Nombre, documento, dirección y teléfono del negocio (vacío si no se pudieron leer).
+function encabezado(empresa) {
+  const e = empresa || {};
+  const lugar = [e.direccion, e.municipio].filter(Boolean).join(" · ");
+  return `
+    ${e.nombre ? `<div class="negocio">${esc(e.nombre)}</div>` : ""}
+    <div class="centro">
+      ${e.numero_identificacion ? `<div>${esc(documento(e.tipo_identificacion, e.numero_identificacion, e.dv))}</div>` : ""}
+      ${lugar ? `<div>${esc(lugar)}</div>` : ""}
+      ${e.telefono ? `<div>Tel. ${esc(e.telefono)}</div>` : ""}
+    </div>`;
+}
+
+// Cada línea: el artículo y debajo "cantidad × precio ... subtotal".
+const lineasHtml = (lineas) => lineas.map((l) => `
+    <div class="art">${esc(l.nombre)}</div>
+    ${fila(`<span class="det">${esc(cant(l.cantidad))} × ${esc(fmt(l.precio_unit))}</span>`, esc(fmt(l.subtotal)))}`).join("");
 
 // Ticket de venta para el cliente. venta: la respuesta de la API (detalle de
 // la venta); empresa: los datos del negocio (o null si no se pudieron leer);
@@ -85,28 +104,19 @@ const fila = (izq, der, clase = "") => `<div class="fila ${clase}"><span>${izq}<
 export function imprimirTicket(venta, empresa, { cambio = 0, reimpresion = false } = {}) {
   const fecha = new Date(venta.creada_en);
   const e = empresa || {};
-  const lugar = [e.direccion, e.municipio].filter(Boolean).join(" · ");
   const donde = [venta.mesa && `Mesa ${venta.mesa}`, venta.cuenta_numero && `Cuenta #${venta.cuenta_numero}`]
     .filter(Boolean).join(" · ");
-  const lineas = venta.lineas.map((l) => `
-    <div class="art">${esc(l.nombre)}</div>
-    ${fila(`<span class="det">${esc(cant(l.cantidad))} × ${esc(fmt(l.precio_unit))}</span>`, esc(fmt(l.subtotal)))}`).join("");
+  const lineas = lineasHtml(venta.lineas);
   const pagos = venta.pagos.map((p) => fila(esc(p.metodo), esc(fmt(p.monto)))).join("");
   // El valor se redondea como diferencia, para que base + impuesto sumen lo cobrado.
   const impuestos = (venta.impuestos || []).map((i) => ({
     ...i, base: Math.round(i.base), valor: Math.round(Number(i.base) + Number(i.valor)) - Math.round(i.base) }));
   imprimirHtml(`Venta ${venta.numero}`, `
     ${reimpresion ? '<div class="marca">REIMPRESIÓN</div>' : ""}
-    ${e.nombre ? `<div class="negocio">${esc(e.nombre)}</div>` : ""}
-    <div class="centro">
-      ${e.numero_identificacion ? `<div>${esc(documento(e.tipo_identificacion, e.numero_identificacion, e.dv))}</div>` : ""}
-      ${lugar ? `<div>${esc(lugar)}</div>` : ""}
-      ${e.telefono ? `<div>Tel. ${esc(e.telefono)}</div>` : ""}
-    </div>
+    ${encabezado(e)}
     <div class="linea"></div>
     <div class="centro"><strong>VENTA #${esc(venta.numero)}</strong></div>
-    <div class="centro">${esc(fecha.toLocaleDateString("es-CO"))}
-      ${esc(fecha.toLocaleTimeString("es-CO", { hour: "2-digit", minute: "2-digit" }))}</div>
+    <div class="centro">${fechaHora(fecha)}</div>
     <div class="centro">Atendió: ${esc(venta.usuario)}</div>
     ${donde ? `<div class="centro">${esc(donde)}</div>` : ""}
     <div>Cliente: ${venta.cliente ? esc(venta.cliente) : "Consumidor final"}</div>
@@ -123,6 +133,26 @@ export function imprimirTicket(venta, empresa, { cambio = 0, reimpresion = false
       ${impuestos.map((i) => fila(`${esc(i.tributo)} ${esc(cant(i.tarifa))}% sobre ${esc(fmt(i.base))}`, esc(fmt(i.valor)), "peq")).join("")}` : ""}
     ${venta.notas ? `<div class="linea"></div><div>Notas: ${esc(venta.notas)}</div>` : ""}
     ${e.mensaje_ticket ? `<div class="linea"></div><div class="pie">${esc(e.mensaje_ticket)}</div>` : ""}`);
+}
+
+// Cuenta abierta para que el cliente la revise antes de pagar. No es una
+// venta: no lleva número de venta, pagos ni impuestos, y lo dice arriba.
+// cuenta: la respuesta de la API (numero, mesa, nombre, cliente, items, total).
+export function imprimirCuenta(cuenta, empresa) {
+  const quien = [cuenta.mesa && `Mesa ${cuenta.mesa}`, cuenta.nombre && cuenta.nombre !== cuenta.mesa && cuenta.nombre]
+    .filter(Boolean).join(" · ");
+  imprimirHtml(`Cuenta ${cuenta.numero}`, `
+    ${encabezado(empresa)}
+    <div class="linea"></div>
+    <div class="marca">NO ES FACTURA · PENDIENTE DE PAGO</div>
+    <div class="centro"><strong>CUENTA #${esc(cuenta.numero)}</strong></div>
+    ${quien ? `<div class="quien">${esc(quien)}</div>` : ""}
+    <div class="centro">${fechaHora(new Date())}</div>
+    ${cuenta.cliente ? `<div>Cliente: ${esc(cuenta.cliente)}</div>` : ""}
+    <div class="linea"></div>
+    ${lineasHtml(cuenta.items)}
+    <div class="linea"></div>
+    ${fila("TOTAL", esc(fmt(cuenta.total)), "total")}`);
 }
 
 // Los datos del negocio casi no cambian: se guardan unos minutos para no
@@ -154,5 +184,15 @@ export async function imprimirTicketVenta(venta, opciones) {
   } catch (err) {
     console.error(err);
     throw new Error("No se pudo imprimir el ticket.");
+  }
+}
+
+export async function imprimirCuentaAbierta(cuenta) {
+  const empresa = await datosEmpresa();
+  try {
+    imprimirCuenta(cuenta, empresa);
+  } catch (err) {
+    console.error(err);
+    throw new Error("No se pudo imprimir la cuenta.");
   }
 }

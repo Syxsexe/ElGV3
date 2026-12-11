@@ -8,7 +8,7 @@ import ElegirToppings from "../components/ElegirToppings";
 import Modal, { Campo, ErrorBanner, Seccion } from "../components/Modal";
 import PagoModal from "../components/PagoModal";
 import { fmt, fmtCant, fmtFechaHora } from "../format";
-import { imprimirComanda, imprimirTicketVenta } from "../imprimir";
+import { imprimirComanda, imprimirCuentaAbierta, imprimirTicketVenta } from "../imprimir";
 import { useIsMobile } from "../useMediaQuery";
 import { useTurno } from "../useTurno";
 
@@ -304,8 +304,34 @@ function DetalleCuenta({ cuenta, turno, isMobile, onCambio, onCerrada, onVolver,
     }
   };
 
+  // En PC la cuenta se queda a la vista mientras la lista de abiertas hace
+  // scroll; si tiene muchos consumos, son ellos los que se desplazan adentro.
+  // En una ventana baja, cuando los consumos ya no se pueden achicar más, se
+  // desplaza la cuenta entera: el total y Cobrar siempre se alcanzan.
+  const fija = isMobile ? { overflow: "hidden" } : { position: "sticky", top: 20, maxHeight: "calc(100vh - 40px)", overflowY: "auto" };
+
+  // Se imprime lo que hay ahora en el servidor, no la copia de esta pantalla:
+  // un mesero pudo agregar algo desde otro celular.
+  const imprimir = async () => {
+    setError("");
+    setOcupado(true);
+    try {
+      const actual = await api.cuenta(cuenta.id);
+      if (actual.estado !== "abierta") {
+        onFallo(); // otra pantalla la cobró o la canceló: se suelta
+        throw new Error("La cuenta ya no está abierta.");
+      }
+      onCambio(actual);
+      await imprimirCuentaAbierta(actual);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setOcupado(false);
+    }
+  };
+
   return (
-    <section className="card" aria-label={`Cuenta ${titulo}`} style={{ flexGrow: 1, display: "flex", flexDirection: "column", overflow: "hidden", minWidth: 0 }}>
+    <section className="card" aria-label={`Cuenta ${titulo}`} style={{ flexGrow: 1, display: "flex", flexDirection: "column", minWidth: 0, ...fija }}>
       <div style={{ padding: 18, display: "flex", justifyContent: "space-between", alignItems: "flex-start", borderBottom: "1px solid var(--border-2)", gap: 12 }}>
         <div style={{ display: "flex", gap: 10, alignItems: "flex-start", minWidth: 0 }}>
           {isMobile && (
@@ -322,14 +348,18 @@ function DetalleCuenta({ cuenta, turno, isMobile, onCambio, onCerrada, onVolver,
         <button type="button" className="btn btn-g" style={{ flexShrink: 0 }} onClick={() => setModal("editar")}>Editar</button>
       </div>
 
-      <div style={{ padding: "12px 18px", borderBottom: "1px solid var(--border-2)", background: "var(--surface-2)", display: "flex", gap: 10 }}>
-        <button type="button" className="btn btn-p" style={{ flexGrow: 1 }} onClick={() => setModal("agregar")}>Agregar consumos</button>
+      <div style={{ padding: "12px 18px", borderBottom: "1px solid var(--border-2)", background: "var(--surface-2)", display: "flex", gap: 10, flexWrap: "wrap" }}>
+        <button type="button" className="btn btn-p" style={{ flexGrow: 1, flexBasis: isMobile ? "100%" : "auto" }} onClick={() => setModal("agregar")}>Agregar consumos</button>
         {conCocina && (
           <button type="button" className="btn btn-s" style={{ flexShrink: 0 }} onClick={() => setModal("comanda")}
             aria-label={porMandar > 0 ? `Comanda: ${fmtCant(porMandar)} por mandar a cocina` : "Comanda"}>
             Comanda{porMandar > 0 && <span className="chip warn num" style={{ marginLeft: 8 }}>{fmtCant(porMandar)}</span>}
           </button>
         )}
+        <button type="button" className="btn btn-s" style={{ flexShrink: 0 }} disabled={cuenta.items.length === 0 || ocupado}
+          title="Para que el cliente revise antes de pagar (no es factura)" onClick={imprimir}>
+          Imprimir cuenta
+        </button>
       </div>
       {error && <div style={{ margin: "12px 18px 0" }}><ErrorBanner mensaje={error} /></div>}
 
@@ -449,7 +479,13 @@ export default function Cuentas() {
 
   const elegir = (id) => {
     setAviso(null);
-    api.cuenta(id).then(setDetalle).catch((err) => setError(err.message));
+    api.cuenta(id)
+      .then((c) => {
+        setDetalle(c);
+        // En el celular la cuenta reemplaza a la lista: si se eligió más abajo, se empieza arriba.
+        if (isMobile) window.scrollTo({ top: 0 });
+      })
+      .catch((err) => setError(err.message));
   };
 
   // La cuenta en pantalla: si otra pantalla la cerró, se suelta.

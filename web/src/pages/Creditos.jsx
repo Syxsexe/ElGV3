@@ -3,7 +3,8 @@ import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { useAuth } from "../AuthContext";
 import Modal, { Campo, ErrorBanner, Seccion } from "../components/Modal";
-import { centavos, documento, fmt, fmtFecha as fecha, fmtFechaHora } from "../format";
+import { centavos, documento, fmt, fmtCant, fmtFecha as fecha, fmtFechaHora } from "../format";
+import { imprimirTicketVenta } from "../imprimir";
 import { useIsMobile } from "../useMediaQuery";
 import { useTurno } from "../useTurno";
 
@@ -245,6 +246,87 @@ function ModalCondonar({ cargo, onClose, onHecho }) {
   );
 }
 
+// Lo que se llevó en la venta de la que salió un fiado.
+function ModalVenta({ ventaId, onClose }) {
+  const { puede } = useAuth();
+  const [venta, setVenta] = useState(null);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let vigente = true; // una respuesta que llega tarde (otra venta, modal cerrado) se descarta
+    api.venta(ventaId)
+      .then((v) => vigente && setVenta(v))
+      .catch((err) => vigente && setError(`No se pudo abrir la venta: ${err.message}`));
+    return () => { vigente = false; };
+  }, [ventaId]);
+
+  const donde = venta && [venta.mesa && `Mesa ${venta.mesa}`, venta.cuenta_numero && `Cuenta #${venta.cuenta_numero}`].filter(Boolean).join(" · ");
+  const linea = (izq, der, fuerte) => (
+    <div style={{ display: "flex", justifyContent: "space-between", gap: 12, fontWeight: fuerte ? 700 : 400, fontSize: fuerte ? 16 : 14 }}>
+      <span>{izq}</span><span className="num" style={{ whiteSpace: "nowrap" }}>{der}</span>
+    </div>
+  );
+
+  return (
+    <Modal titulo={venta ? `Venta #${venta.numero}` : "Venta"} onClose={onClose} ancho={520}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+        <ErrorBanner mensaje={error} />
+        {!venta && !error && <span className="muted">Cargando…</span>}
+        {venta && (
+          <>
+            <span className="muted" style={{ fontSize: 13 }}>
+              {[fmtFechaHora(venta.creada_en), `atendió ${venta.usuario}`, donde, venta.cliente].filter(Boolean).join(" · ")}
+            </span>
+            <div className="card" style={{ padding: "4px 14px" }}>
+              {venta.lineas.map((l, i) => (
+                <div key={i} style={{ display: "flex", gap: 10, alignItems: "baseline", padding: "8px 0", borderBottom: "1px solid var(--border-2)" }}>
+                  <span className="num" style={{ fontWeight: 700, minWidth: 28 }}>{fmtCant(l.cantidad)}×</span>
+                  <span style={{ flexGrow: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
+                    <span style={{ fontWeight: 600, overflowWrap: "anywhere" }}>{l.nombre}</span>
+                    <span className="muted num" style={{ fontSize: 12 }}>{fmt(l.precio_unit)} c/u</span>
+                  </span>
+                  <span className="num" style={{ fontWeight: 600, whiteSpace: "nowrap" }}>{fmt(l.subtotal)}</span>
+                </div>
+              ))}
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              {Number(venta.descuento) > 0 && linea("Subtotal", fmt(venta.subtotal))}
+              {Number(venta.descuento) > 0 && linea("Descuento", `− ${fmt(venta.descuento)}`)}
+              {linea("Total", fmt(venta.total), true)}
+              {venta.pagos.map((p, i) => <div key={i}>{linea(`Pagó en ${p.metodo}`, fmt(p.monto))}</div>)}
+              {Number(venta.fiado) > 0 && linea("Fiado", fmt(venta.fiado))}
+            </div>
+            {venta.notas && <span className="muted" style={{ fontSize: 13, overflowWrap: "anywhere" }}>Notas: {venta.notas}</span>}
+          </>
+        )}
+        <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+          {/* Reimprimir ventas pasadas es de quien ve reportes, como en Reportes. */}
+          {venta && puede("reportes.ver") && (
+            <button type="button" className="btn btn-s"
+              onClick={() => imprimirTicketVenta(venta, { reimpresion: true }).catch((err) => setError(err.message))}>
+              Reimprimir ticket
+            </button>
+          )}
+          <button type="button" className="btn btn-p" onClick={onClose}>Cerrar</button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+// El origen de un cargo: si viene de una venta, se puede tocar para verla.
+function Origen({ cargo, onVer, fuerte = true }) {
+  const peso = fuerte ? 600 : 400;
+  if (!cargo.venta_id) return <span style={{ fontWeight: peso, overflowWrap: "anywhere" }}>{origen(cargo)}</span>;
+  return (
+    <button type="button" onClick={() => onVer(cargo.venta_id)} title="Ver lo que se llevó"
+      style={{ background: "none", border: 0, padding: 0, font: "inherit", textAlign: "left", cursor: "pointer", fontWeight: peso,
+        color: "var(--accent-hover)", textDecoration: "underline", textUnderlineOffset: 3, overflowWrap: "anywhere" }}>
+      {origen(cargo)}
+    </button>
+  );
+}
+
 function Dato({ etiqueta, valor, color }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 110 }}>
@@ -256,7 +338,8 @@ function Dato({ etiqueta, valor, color }) {
 
 function DetalleCredito({ detalle, turno, isMobile, onCambio, onRecargar, onVolver }) {
   const { puede } = useAuth();
-  const [modal, setModal] = useState(null); // {tipo: "abono"|"cargo"|"condonar", cargo?}
+  const [modal, setModal] = useState(null); // {tipo: "abono"|"cargo"|"condonar"|"venta", cargo?, ventaId?}
+  const verVenta = (ventaId) => setModal({ tipo: "venta", ventaId });
   const [aviso, setAviso] = useState("");
   const c = detalle.cliente;
   const pendientes = detalle.cargos.filter((x) => Number(x.pendiente) > 0);
@@ -307,8 +390,8 @@ function DetalleCredito({ detalle, turno, isMobile, onCambio, onRecargar, onVolv
           {pendientes.length === 0 && <span className="muted">No tiene deudas pendientes.</span>}
           {pendientes.map((x) => (
             <div key={x.id} style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", padding: "10px 0", borderBottom: "1px solid var(--border-2)" }}>
-              <div style={{ flex: "1 1 200px", minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
-                <span style={{ fontWeight: 600, overflowWrap: "anywhere" }}>{origen(x)}</span>
+              <div style={{ flex: "1 1 200px", minWidth: 0, display: "flex", flexDirection: "column", gap: 2, alignItems: "flex-start" }}>
+                <Origen cargo={x} onVer={verVenta} />
                 <span className="muted" style={{ fontSize: 12 }}>
                   {fecha(x.creado_en)} · {fmt(x.monto)}
                   {Number(x.abonado) > 0 && ` · abonado ${fmt(x.abonado)}`}
@@ -370,7 +453,9 @@ function DetalleCredito({ detalle, turno, isMobile, onCambio, onRecargar, onVolv
             </summary>
             {pagados.map((x) => (
               <div key={x.id} style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "8px 0", borderBottom: "1px solid var(--border-2)", fontSize: 14 }}>
-                <span style={{ overflowWrap: "anywhere" }}>{origen(x)} <span className="muted">· {fecha(x.creado_en)}</span></span>
+                <span style={{ overflowWrap: "anywhere" }}>
+                  <Origen cargo={x} onVer={verVenta} fuerte={false} /> <span className="muted">· {fecha(x.creado_en)}</span>
+                </span>
                 <span className="num muted">{fmt(x.monto)}</span>
               </div>
             ))}
@@ -381,6 +466,7 @@ function DetalleCredito({ detalle, turno, isMobile, onCambio, onRecargar, onVolv
       {modal?.tipo === "abono" && <ModalAbono detalle={detalle} turno={turno} onClose={() => setModal(null)} onHecho={hecho} onFallo={onRecargar} />}
       {modal?.tipo === "cargo" && <ModalCargo detalle={detalle} onClose={() => setModal(null)} onHecho={hecho} />}
       {modal?.tipo === "condonar" && <ModalCondonar cargo={modal.cargo} onClose={() => setModal(null)} onHecho={hecho} />}
+      {modal?.tipo === "venta" && <ModalVenta ventaId={modal.ventaId} onClose={() => setModal(null)} />}
     </section>
   );
 }

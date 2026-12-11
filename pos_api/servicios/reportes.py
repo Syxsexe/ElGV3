@@ -148,7 +148,9 @@ def ventas_del_rango(conn, desde: date, hasta: date, *, texto: str | None = None
              FROM v_ventas v
              JOIN usuarios u ON u.id = v.usuario_id
              LEFT JOIN terceros t ON t.id = v.cliente_id
-             LEFT JOIN cuentas cu ON cu.venta_id = v.id
+             LEFT JOIN cuenta_ventas cvp ON cvp.venta_id = v.id  -- pago parcial (0028)
+             LEFT JOIN cuentas cf ON cf.venta_id = v.id         -- cobro que cerró la cuenta
+             LEFT JOIN cuentas cu ON cu.id = COALESCE(cvp.cuenta_id, cf.id)
              LEFT JOIN mesas m ON m.id = cu.mesa_id
             WHERE v.creada_en >= %(desde)s::date AND v.creada_en < %(hasta)s::date + 1
               AND (%(patron)s::text IS NULL OR """ + condicion_busqueda("t.nombre") + """

@@ -7,7 +7,7 @@ import ElegirCombo from "../components/ElegirCombo";
 import ElegirToppings from "../components/ElegirToppings";
 import Modal, { Campo, ErrorBanner, Seccion } from "../components/Modal";
 import PagoModal from "../components/PagoModal";
-import { fmt, fmtCant, fmtFechaHora } from "../format";
+import { centavos, fmt, fmtCant, fmtFechaHora } from "../format";
 import { imprimirComanda, imprimirCuentaAbierta, imprimirTicketVenta } from "../imprimir";
 import { useIsMobile } from "../useMediaQuery";
 import { useTurno } from "../useTurno";
@@ -264,8 +264,82 @@ function ModalComanda({ cuenta, onClose, onEnviada }) {
   );
 }
 
-function DetalleCuenta({ cuenta, turno, isMobile, onCambio, onCerrada, onVolver, onFallo, abiertas }) {
-  const [modal, setModal] = useState(null); // "agregar" | "editar" | "cancelar" | "cobrar" | "comanda"
+// Lo máximo que se puede pagar de un consumo: lo de cocina, solo lo ya mandado
+// (si no, saldría de la cuenta sin llegar nunca a una comanda).
+const maxPagable = (it) => (it.de_cocina ? Math.min(Number(it.cantidad), Number(it.enviado)) : Number(it.cantidad));
+
+// Marcar qué consumos paga una persona y cuánto de cada uno.
+function ModalParte({ cuenta, inicial, onClose, onContinuar }) {
+  // {item_id: cantidad (texto)}; al volver del cobro llega lo que ya estaba marcado.
+  const [marcas, setMarcas] = useState(() => Object.fromEntries(
+    (inicial || []).filter((p) => cuenta.items.some((it) => it.id === p.cuenta_item_id)).map((p) => [p.cuenta_item_id, String(p.cantidad)])));
+  const elegidos = cuenta.items.filter((it) => marcas[it.id] !== undefined);
+  const malo = elegidos.find((it) => !(Number(marcas[it.id]) > 0) || Number(marcas[it.id]) > maxPagable(it));
+  // Cada línea redondeada como la redondea el servidor, y el total a centavos.
+  const total = centavos(elegidos.reduce((a, it) => a + centavos((Number(marcas[it.id]) || 0) * Number(it.precio_unit)), 0));
+  const marcar = (it, on) => setMarcas((m) => {
+    const n = { ...m };
+    if (on) n[it.id] = String(maxPagable(it)); else delete n[it.id];
+    return n;
+  });
+  const cambiar = (it, delta) => setMarcas((m) => ({
+    ...m, [it.id]: String(Math.min(Math.max((Number(m[it.id]) || 0) + delta, 1), maxPagable(it))) }));
+
+  return (
+    <Modal titulo="Pagar una parte" onClose={onClose} ancho={620}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        <span className="muted" style={{ fontSize: 14 }}>Marca lo que paga esta persona. Lo demás sigue en la cuenta.</span>
+        <div className="card" style={{ padding: "2px 12px" }}>
+          {cuenta.items.map((it) => {
+            const max = maxPagable(it);
+            const on = marcas[it.id] !== undefined;
+            return (
+              <div key={it.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 0", borderBottom: "1px solid var(--border-2)", opacity: max > 0 ? 1 : 0.6 }}>
+                <input type="checkbox" checked={on} disabled={max <= 0} aria-label={`Pagar ${it.nombre}`}
+                  onChange={(e) => marcar(it, e.target.checked)} style={{ width: 18, height: 18, flexShrink: 0 }} />
+                <span style={{ flexGrow: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
+                  <span style={{ fontWeight: 600, overflowWrap: "anywhere" }}>{it.nombre}</span>
+                  <span className="muted num" style={{ fontSize: 12 }}>
+                    {fmtCant(it.cantidad)} en la cuenta · {fmt(it.precio_unit)} c/u
+                    {it.de_cocina && max < Number(it.cantidad) && (
+                      <span style={{ color: "var(--warn-text)" }}> · {fmtCant(Number(it.cantidad) - max)} sin mandar a cocina</span>
+                    )}
+                  </span>
+                </span>
+                {on && max > 1 && (
+                  <>
+                    <button type="button" className="step" aria-label={`Uno menos de ${it.nombre}`} onClick={() => cambiar(it, -1)}>−</button>
+                    <span className="num" style={{ minWidth: 40, textAlign: "center", fontWeight: 700 }}>
+                      {fmtCant(marcas[it.id])} <span className="muted" style={{ fontWeight: 400 }}>de {fmtCant(max)}</span>
+                    </span>
+                    <button type="button" className="step" aria-label={`Uno más de ${it.nombre}`} onClick={() => cambiar(it, 1)}>+</button>
+                  </>
+                )}
+                <span className="num" style={{ width: 84, textAlign: "right", fontWeight: 600, whiteSpace: "nowrap" }}>
+                  {on ? fmt((Number(marcas[it.id]) || 0) * Number(it.precio_unit)) : ""}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <span className="num" style={{ ...GRANDE, fontSize: 24 }}>{fmt(total)}</span>
+          <div style={{ display: "flex", gap: 10 }}>
+            <button type="button" className="btn btn-s" onClick={onClose}>Volver</button>
+            <button type="button" className="btn btn-p" disabled={elegidos.length === 0 || !!malo}
+              onClick={() => onContinuar(elegidos.map((it) => ({ cuenta_item_id: it.id, cantidad: Number(marcas[it.id]) })), total)}>
+              Cobrar {fmt(total)}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function DetalleCuenta({ cuenta, turno, isMobile, onCambio, onCerrada, onParcial, onVolver, onFallo, abiertas }) {
+  const [modal, setModal] = useState(null); // "agregar" | "editar" | "cancelar" | "cobrar" | "comanda" | "parte" | "cobrarParte"
+  const [parte, setParte] = useState(null); // {partes, total} mientras se cobra una parte
   const [eligiendo, setEligiendo] = useState(null); // combo con grupos esperando que elijan
   const [conToppings, setConToppings] = useState(null); // plato con toppings esperando que los marquen
   const [error, setError] = useState("");
@@ -302,6 +376,25 @@ function DetalleCuenta({ cuenta, turno, isMobile, onCambio, onCerrada, onVolver,
       onFallo();
       throw err;
     }
+  };
+
+  const cobrarParte = async (cobro, { cambio }) => {
+    try {
+      const r = await api.cobrarParteCuenta(cuenta.id, { ...cobro, sesion_id: turno.id, descuento: 0, partes: parte.partes });
+      setModal(null);
+      setParte(null);
+      onParcial(r.cuenta
+        ? `Pagaron una parte de la cuenta #${cuenta.numero}: venta #${r.venta.numero} por ${fmt(r.venta.total)}`
+        : `Cuenta #${cuenta.numero} cobrada: venta #${r.venta.numero} por ${fmt(r.venta.total)}`, cambio, r.venta, r.cuenta);
+    } catch (err) {
+      onFallo();
+      throw err;
+    }
+  };
+
+  const reimprimir = (ventaId) => {
+    setError("");
+    api.venta(ventaId).then((v) => imprimirTicketVenta(v, { reimpresion: true })).catch((err) => setError(err.message));
   };
 
   // En PC la cuenta se queda a la vista mientras la lista de abiertas hace
@@ -389,9 +482,22 @@ function DetalleCuenta({ cuenta, turno, isMobile, onCambio, onCerrada, onVolver,
         ))}
       </div>
 
+      {cuenta.pagos_parciales?.length > 0 && (
+        <div style={{ padding: "10px 18px", borderTop: "1px solid var(--border-2)", display: "flex", flexDirection: "column", gap: 6 }}>
+          <span className="lbl">Ya pagado</span>
+          {cuenta.pagos_parciales.map((p) => (
+            <div key={p.id} style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 14 }}>
+              <span style={{ flexGrow: 1 }}>Venta #{p.numero} <span className="muted">· {hora(p.creada_en)}</span></span>
+              <span className="num" style={{ fontWeight: 600 }}>{fmt(p.total)}</span>
+              <button type="button" className="btn btn-g" style={{ height: 30, fontSize: 13 }} onClick={() => reimprimir(p.id)}>Ticket</button>
+            </div>
+          ))}
+        </div>
+      )}
+
       <div style={{ padding: "14px 18px", display: "flex", flexDirection: "column", gap: 12, borderTop: "1px solid var(--border-2)", background: "var(--surface-2)" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 12 }}>
-          <span className="muted" style={{ fontSize: 14, fontWeight: 600 }}>Total</span>
+          <span className="muted" style={{ fontSize: 14, fontWeight: 600 }}>{cuenta.pagos_parciales?.length > 0 ? "Falta por cobrar" : "Total"}</span>
           <span className="num" style={{ ...GRANDE, fontSize: 30 }}>{fmt(cuenta.total)}</span>
         </div>
         {turno === null && (
@@ -405,7 +511,11 @@ function DetalleCuenta({ cuenta, turno, isMobile, onCambio, onCerrada, onVolver,
             onClick={() => setModal("cancelar")}>
             Cancelar cuenta
           </button>
-          <button type="button" className="btn btn-p" style={{ height: 52, padding: "0 28px", fontSize: 16, flex: "1 1 auto", marginLeft: isMobile ? 0 : "auto" }}
+          <button type="button" className="btn btn-s" style={{ height: 52, flex: isMobile ? "1 1 100%" : "0 0 auto", order: isMobile ? 1 : 0, marginLeft: isMobile ? 0 : "auto" }}
+            disabled={cuenta.items.length === 0 || !turno || ocupado} onClick={() => setModal("parte")}>
+            Pagar una parte
+          </button>
+          <button type="button" className="btn btn-p" style={{ height: 52, padding: "0 28px", fontSize: 16, flex: "1 1 auto" }}
             disabled={cuenta.items.length === 0 || !turno} onClick={() => setModal("cobrar")}>
             Cobrar cuenta
           </button>
@@ -453,6 +563,14 @@ function DetalleCuenta({ cuenta, turno, isMobile, onCambio, onCerrada, onVolver,
       {modal === "cobrar" && (
         <PagoModal total={Number(cuenta.total)} cliente={cuenta.cliente_id ? { id: cuenta.cliente_id, nombre: cuenta.cliente } : null}
           cajas={turno.cajas} onCobrar={cobrar} onClose={() => setModal(null)} />
+      )}
+      {modal === "parte" && (
+        <ModalParte cuenta={cuenta} inicial={parte?.partes} onClose={() => { setModal(null); setParte(null); }}
+          onContinuar={(partes, total) => { setParte({ partes, total }); setModal("cobrarParte"); }} />
+      )}
+      {modal === "cobrarParte" && parte && (
+        <PagoModal total={parte.total} cliente={null} cajas={turno.cajas} onCobrar={cobrarParte}
+          onClose={() => setModal("parte")} />
       )}
     </section>
   );
@@ -507,6 +625,14 @@ export default function Cuentas() {
   const cerrada = (texto, cambio = 0, venta = null) => {
     setDetalle(null);
     setAviso({ texto, cambio, venta });
+    cargar();
+  };
+
+  // Se pagó una parte: la cuenta sigue en pantalla con lo que falta (o se
+  // cierra si era todo lo que quedaba).
+  const parcial = (texto, cambio, venta, cuenta) => {
+    setAviso({ texto, cambio, venta });
+    if (cuenta) actualizar(cuenta); else setDetalle(null);
     cargar();
   };
 
@@ -591,7 +717,7 @@ export default function Cuentas() {
 
         {detalle && (
           <DetalleCuenta key={detalle.id} cuenta={detalle} turno={turno} isMobile={isMobile} abiertas={abiertas || []}
-            onCambio={actualizar} onCerrada={cerrada} onVolver={() => { setDetalle(null); cargar(); }}
+            onCambio={actualizar} onCerrada={cerrada} onParcial={parcial} onVolver={() => { setDetalle(null); cargar(); }}
             onFallo={refrescarDetalle} />
         )}
         {!detalle && !isMobile && abiertas?.length > 0 && (

@@ -40,7 +40,9 @@ def detalle_venta(conn, venta_id) -> dict:
              JOIN usuarios u ON u.id = v.usuario_id
              LEFT JOIN terceros t ON t.id = v.cliente_id
              LEFT JOIN tipos_identificacion ti ON ti.id = t.tipo_identificacion_id
-             LEFT JOIN cuentas cu ON cu.venta_id = v.id
+             LEFT JOIN cuenta_ventas cvp ON cvp.venta_id = v.id  -- pago parcial (0028)
+             LEFT JOIN cuentas cf ON cf.venta_id = v.id         -- cobro que cerró la cuenta
+             LEFT JOIN cuentas cu ON cu.id = COALESCE(cvp.cuenta_id, cf.id)
              LEFT JOIN mesas m ON m.id = cu.mesa_id
             WHERE v.id = %s""",
         (venta_id,),

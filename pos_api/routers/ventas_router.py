@@ -51,6 +51,16 @@ class Cobro(BaseModel):
     notas: TextoOpcional = None
 
 
+class ParteCuenta(BaseModel):
+    cuenta_item_id: uuid.UUID
+    cantidad: Cantidad
+
+
+class CobroParcial(Cobro):
+    """Pagar solo una parte de una cuenta: qué consumos y cuánto de cada uno."""
+    partes: Annotated[list[ParteCuenta], Field(min_length=1, max_length=200)]
+
+
 class NuevaVenta(Cobro):
     lineas: Annotated[list[Linea], Field(min_length=1, max_length=500)]
 
@@ -177,6 +187,13 @@ def post_comanda(cuenta_id: uuid.UUID, body: NuevaComanda, actor: Usuario = Depe
 def post_cobrar(cuenta_id: uuid.UUID, body: Cobro, actor: Usuario = Depends(usuario_actual)):
     with transaccion() as conn:
         return cuentas.cobrar_cuenta(conn, actor, cuenta_id, body.sesion_id, **_cobro(body))
+
+
+@router.post("/cuentas/{cuenta_id}/cobrar-parte", status_code=status.HTTP_201_CREATED)
+def post_cobrar_parte(cuenta_id: uuid.UUID, body: CobroParcial, actor: Usuario = Depends(usuario_actual)):
+    with transaccion() as conn:
+        return cuentas.cobrar_parte(conn, actor, cuenta_id, body.sesion_id, [p.model_dump() for p in body.partes],
+                                    **_cobro(body))
 
 
 @router.post("/cuentas/{cuenta_id}/cancelar")

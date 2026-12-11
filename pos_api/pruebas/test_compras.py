@@ -156,6 +156,9 @@ def test_total_pagado_dividido_vuelve_a_dar_el_total(api, sesion, bd, f):
     # Más de 10 decimales no se aceptan.
     r = api.post("/compras", headers=admin, json=_compra(f.proveedor(), {"insumo_id": papa, "cantidad": 3, "costo_unit": "1.00000000001"}))
     assert r.status_code == 422
-    # Un costo que no cabe en el último costo del insumo se rechaza con 422, no con 500.
+    # Un costo que no cabe en el último costo del insumo se rechaza con 422, no con 500
+    # (también el que al redondear a 4 decimales pasaría de 10 enteros).
+    r = api.post("/compras", headers=admin, json=_compra(f.proveedor(), {"insumo_id": papa, "cantidad": 1, "costo_unit": "9999999999.99999"}))
+    assert r.status_code == 422
     r = api.post("/compras", headers=admin, json=_compra(f.proveedor(), {"insumo_id": papa, "cantidad": 1, "costo_unit": "123456789012.5"}))
     assert r.status_code == 422

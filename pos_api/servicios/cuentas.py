@@ -83,6 +83,13 @@ def obtener_cuenta(conn, cuenta_id) -> dict:
             WHERE ci.cuenta_id = %s ORDER BY ci.agregado_en, ci.id""",
         (cuenta_id,),
     ).fetchall()
+    # Lo que ya se pagó por partes (0028): cada pago es una venta.
+    cuenta["pagos_parciales"] = conn.execute(
+        """SELECT v.id, v.numero, v.creada_en, v.total
+             FROM cuenta_ventas cv JOIN v_ventas v ON v.id = cv.venta_id
+            WHERE cv.cuenta_id = %s ORDER BY v.creada_en, v.numero""",
+        (cuenta_id,),
+    ).fetchall()
     return cuenta
 
 
@@ -307,6 +314,73 @@ def cobrar_cuenta(conn, actor: Usuario, cuenta_id, sesion_id, *, descuento: Deci
     conn.execute("UPDATE cuentas SET venta_id = %s WHERE id = %s", (venta["id"], cuenta_id))
     venta["cuenta_id"], venta["cuenta_numero"], venta["mesa"] = cuenta["id"], cuenta["numero"], cuenta["mesa"]
     return venta
+
+
+def cobrar_parte(conn, actor: Usuario, cuenta_id, sesion_id, partes: list[dict], *, descuento: Decimal,
+                 pagos: list[dict], fiado: Decimal, cliente_id=None, notas: str | None = None) -> dict:
+    """Cobra solo los consumos marcados (partes = [{cuenta_item_id, cantidad}])
+    como una venta aparte; lo demás sigue en la cuenta abierta. Si lo marcado
+    es todo lo que queda, es el cobro normal y la cuenta se cierra. Retorna
+    {"venta", "cuenta"} (cuenta None si quedó cerrada).
+
+    Lo de cocina solo se puede pagar por lo ya mandado: si se pagara algo sin
+    mandar, saldría de la cuenta y nunca llegaría a una comanda. La venta
+    parcial lleva el cliente indicado, no el de la cuenta (paga otro de la
+    mesa); si cierra la cuenta, va como el cobro normal."""
+    cuenta = _tomar_abierta(conn, cuenta_id)
+    items = {i["id"]: i for i in conn.execute(
+        f"""SELECT ci.id, ci.articulo_id, ci.cantidad, ci.precio_unit, ci.enviado, {NOMBRE_ITEM} AS nombre,
+                   {DE_COCINA} AS de_cocina
+              FROM cuenta_items ci JOIN articulos a ON a.id = ci.articulo_id
+              JOIN categorias c ON c.id = a.categoria_id
+             WHERE ci.cuenta_id = %s ORDER BY ci.agregado_en, ci.id""",
+        (cuenta_id,))}
+    if not partes:
+        raise ErrorNegocio("Marca lo que se va a pagar.")
+    pedidas: dict = {}
+    for p in partes:
+        item = items.get(p["cuenta_item_id"])
+        if item is None:
+            raise ErrorNegocio("Uno de los consumos ya no está en la cuenta: recárgala.")
+        if p["cuenta_item_id"] in pedidas:
+            raise ErrorNegocio(f"{item['nombre']} está marcado dos veces.")
+        if p["cantidad"] > item["cantidad"]:
+            raise ErrorNegocio(f"De {item['nombre']} hay {_cant(item['cantidad'])} en la cuenta.")
+        if item["de_cocina"] and p["cantidad"] > item["enviado"]:
+            raise ErrorNegocio(f"{item['nombre']} tiene {_cant(item['cantidad'] - item['enviado'])} sin mandar a cocina: "
+                               "manda la comanda antes de cobrarlo.")
+        pedidas[p["cuenta_item_id"]] = p["cantidad"]
+
+    todo = len(pedidas) == len(items) and all(pedidas[i] == items[i]["cantidad"] for i in pedidas)
+    if todo:
+        venta = cobrar_cuenta(conn, actor, cuenta_id, sesion_id, descuento=descuento, pagos=pagos, fiado=fiado,
+                              cliente_id=cliente_id, notas=notas)
+        return {"venta": venta, "cuenta": None}
+
+    ids = list(pedidas)
+    fotos = combos.fotos_de_items(conn, "cuenta_item_elecciones", "item_id", ids)
+    fotos_tops = toppings.fotos_de_items(conn, "cuenta_item_toppings", "item_id", ids)
+    lineas = [{"articulo_id": items[i]["articulo_id"], "cantidad": pedidas[i], "precio_unit": items[i]["precio_unit"],
+               "foto_elecciones": fotos[i], "foto_toppings": fotos_tops[i]}
+              for i in items if i in pedidas]  # en el orden de la cuenta
+    # Sin el cliente de la cuenta: quien paga su parte puede ser otro de la mesa.
+    venta = registrar_venta(conn, actor, sesion_id, lineas, descuento=descuento, pagos=pagos, fiado=fiado,
+                            cliente_id=cliente_id, notas=notas,
+                            origen=f"una parte de {_nombre(cuenta)}", exigir_activos=False)
+    conn.execute("INSERT INTO cuenta_ventas (venta_id, cuenta_id) VALUES (%s, %s)", (venta["id"], cuenta_id))
+    # Lo pagado sale de la cuenta. Lo de cocina que se paga es lo ya mandado:
+    # lo enviado baja en la misma cantidad y lo pendiente sigue pendiente.
+    for i, cantidad in pedidas.items():
+        if cantidad == items[i]["cantidad"]:
+            conn.execute("DELETE FROM cuenta_items WHERE id = %s", (i,))
+        else:
+            conn.execute("UPDATE cuenta_items SET cantidad = cantidad - %s, enviado = GREATEST(enviado - %s, 0) WHERE id = %s",
+                         (cantidad, cantidad, i))
+    auditar(conn, actor.id, "cuenta",
+            f"Cobró una parte de {_nombre(cuenta)}: venta #{venta['numero']} por {pesos(venta['total'])}",
+            "cuentas", cuenta_id)
+    venta["cuenta_id"], venta["cuenta_numero"], venta["mesa"] = cuenta["id"], cuenta["numero"], cuenta["mesa"]
+    return {"venta": venta, "cuenta": obtener_cuenta(conn, cuenta_id)}
 
 
 def cancelar_cuenta(conn, actor: Usuario, cuenta_id, motivo: str | None) -> dict:

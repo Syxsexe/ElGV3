@@ -181,6 +181,8 @@ export const api = {
     request(`/cuentas/${id}/items/${itemId}`, { method: "PATCH", body: { cantidad } }),
   quitarDeCuenta: (id, itemId) => request(`/cuentas/${id}/items/${itemId}`, { method: "DELETE" }),
   cobrarCuenta: (id, cobro) => request(`/cuentas/${id}/cobrar`, { method: "POST", body: cobro }),
+  // partes: [{cuenta_item_id, cantidad}] → {venta, cuenta} (cuenta null si se pagó todo y se cerró).
+  cobrarParteCuenta: (id, cobro) => request(`/cuentas/${id}/cobrar-parte`, { method: "POST", body: cobro }),
   comandas: (id) => request(`/cuentas/${id}/comandas`),
   crearComanda: (id, body) => request(`/cuentas/${id}/comandas`, { method: "POST", body }),
   cancelarCuenta: (id, motivo) => request(`/cuentas/${id}/cancelar`, { method: "POST", body: { motivo } }),

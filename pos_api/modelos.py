@@ -17,6 +17,10 @@ CantidadNoNegativa = Annotated[Decimal, Field(ge=0, max_digits=12, decimal_place
 Stock = Annotated[Decimal, Field(max_digits=12, decimal_places=3)]  # puede ser negativo
 # Costo por unidad de insumo: 4 decimales porque suele ser fracción de peso ($/g).
 CostoUnitario = Annotated[Decimal, Field(ge=0, max_digits=14, decimal_places=4)]
+# Costo por unidad en una compra: total pagado ÷ cantidad, con 10 decimales para
+# que la línea vuelva a sumar lo pagado (0027).
+# max_digits=20 deja 10 enteros: el último costo se copia a insumos (14,4) y productos (14,2).
+CostoCompra = Annotated[Decimal, Field(gt=0, max_digits=20, decimal_places=10)]
 Texto = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 # Texto libre opcional: "" o solo espacios se guardan como NULL.
 TextoOpcional = Annotated[str | None, BeforeValidator(lambda v: (v.strip() or None) if isinstance(v, str) else v)]

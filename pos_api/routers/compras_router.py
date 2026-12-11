@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from pos_api.db import transaccion
 from pos_api.errores import SinPermiso
-from pos_api.modelos import Cantidad, CostoUnitario, Dinero, DineroPositivo, Texto, TextoOpcional
+from pos_api.modelos import Cantidad, CostoCompra, Dinero, DineroPositivo, Texto, TextoOpcional
 from pos_api.seguridad import Usuario, requiere_permiso, usuario_actual
 from pos_api.servicios import compras, egresos
 from pos_api.servicios.caja import id_turno_abierto
@@ -33,7 +33,7 @@ class LineaCompra(BaseModel):
     producto_id: uuid.UUID | None = None
     insumo_id: uuid.UUID | None = None
     cantidad: Cantidad
-    costo_unit: Annotated[CostoUnitario, Field(gt=0)]
+    costo_unit: CostoCompra
     impuesto_id: uuid.UUID | None = None
 
     @model_validator(mode="after")

@@ -141,3 +141,21 @@ def test_el_costo_se_redondea_como_la_columna(api, sesion, bd, f, producto):
     r = api.post("/compras", headers=admin, json=_compra(f.proveedor(), {**linea, "costo_unit": 1000.135}))
     assert [(c["antes"], c["ahora"]) for c in r.json()["costos_actualizados"]] == [(1000.13, 1000.14)]
     assert bd.execute("SELECT precio_costo FROM productos WHERE articulo_id = %s", (pid,)).fetchone()["precio_costo"] == Decimal("1000.14")
+
+
+def test_total_pagado_dividido_vuelve_a_dar_el_total(api, sesion, bd, f):
+    """La pantalla manda total ÷ cantidad con 10 decimales: la compra suma lo
+    pagado al centavo y el insumo guarda su costo con sus 4 decimales."""
+    admin = sesion("admin")
+    papa = str(f.insumo(costo=2))
+    costo = round(Decimal(10000) / Decimal(3000), 10)  # 3,3333333333 $/g
+    r = api.post("/compras", headers=admin, json=_compra(f.proveedor(), {"insumo_id": papa, "cantidad": 3000, "costo_unit": str(costo)}))
+    assert r.status_code == 201, r.text
+    assert (r.json()["total"], r.json()["pendiente"]) == (10000, 10000)
+    assert bd.execute("SELECT costo_unitario FROM insumos WHERE id = %s", (papa,)).fetchone()["costo_unitario"] == Decimal("3.3333")
+    # Más de 10 decimales no se aceptan.
+    r = api.post("/compras", headers=admin, json=_compra(f.proveedor(), {"insumo_id": papa, "cantidad": 3, "costo_unit": "1.00000000001"}))
+    assert r.status_code == 422
+    # Un costo que no cabe en el último costo del insumo se rechaza con 422, no con 500.
+    r = api.post("/compras", headers=admin, json=_compra(f.proveedor(), {"insumo_id": papa, "cantidad": 1, "costo_unit": "123456789012.5"}))
+    assert r.status_code == 422

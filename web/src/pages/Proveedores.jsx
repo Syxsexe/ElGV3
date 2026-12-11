@@ -47,10 +47,35 @@ function BuscarItem({ onElegir }) {
   );
 }
 
+// Medidas en que se puede escribir lo que llegó, con cuántas unidades mínimas
+// (las del insumo) trae cada una: se compra en kilos pero se gasta en gramos.
+const MEDIDAS = { g: [["g", 1], ["kg", 1000], ["lb", 453.592]], ml: [["ml", 1], ["L", 1000]] };
+const medidas = (unidad) => MEDIDAS[unidad] || [[unidad, 1]];
+
+// Una línea se llena con cantidad + total pagado (el costo por unidad sale de
+// dividir) o con cantidad + costo (el total sale de multiplicar): manda el
+// último de los dos que se escribió. La cantidad y el costo que se escriben
+// van en la medida elegida (2 kg a $8.000 el kg); lo que se guarda va en la
+// unidad mínima del insumo (2000 g a $8 el g).
+function calcular(l) {
+  const factor = medidas(l.unidad).find(([m]) => m === l.medida)?.[1] || 1;
+  const cantidad = Math.round((Number(l.cantidad) || 0) * factor * 1000) / 1000; // la columna guarda 3 decimales
+  if (l.fuente === "total") {
+    const total = centavos(Number(l.total) || 0);
+    return { factor, cantidad, total, costo: cantidad > 0 ? total / cantidad : 0 };
+  }
+  const costo = (Number(l.costo) || 0) / factor;
+  return { factor, cantidad, costo, total: centavos(cantidad * costo) };
+}
+// Hasta 4 decimales en pantalla; a la API van 10 (0027), como texto para no perder precisión.
+const mostrarCosto = (n) => (n > 0 ? String(Math.round(n * 10000) / 10000) : "");
+const costoParaApi = (n) => n.toFixed(10).replace(/\.?0+$/, "");
+
 function ModalCompra({ onClose, onRegistrada }) {
   const [proveedor, setProveedor] = useState(null);
   const [soporte, setSoporte] = useState({ tipo_soporte: "factura", numero_soporte: "", fecha_soporte: "", cufe: "", notas: "" });
-  const [lineas, setLineas] = useState([]); // [{tipo, id, nombre, unidad, cantidad, costo, impuesto_id}]
+  // [{tipo, id, nombre, unidad, ultimo, cantidad, medida, total, costo, fuente: "total"|"costo", impuesto_id}]
+  const [lineas, setLineas] = useState([]);
   const [impuestos, setImpuestos] = useState([]);
   const [error, setError] = useState("");
   const [enviando, setEnviando] = useState(false);
@@ -60,18 +85,23 @@ function ModalCompra({ onClose, onRegistrada }) {
   const agregar = (it) => {
     if (lineas.some((l) => l.tipo === it.tipo && l.id === it.id)) return setError(`${it.nombre} ya está en la compra: cambia su cantidad.`);
     setError("");
-    setLineas((ls) => [...ls, { tipo: it.tipo, id: it.id, nombre: it.nombre, unidad: it.unidad, cantidad: "1",
-      costo: Number(it.costo) > 0 ? String(Number(it.costo)) : "", impuesto_id: it.impuesto_id || "" }]);
+    setLineas((ls) => [...ls, { tipo: it.tipo, id: it.id, nombre: it.nombre, unidad: it.unidad, ultimo: Number(it.costo) || 0,
+      cantidad: "", medida: it.unidad, total: "", costo: "", fuente: "total", impuesto_id: it.impuesto_id || "" }]);
   };
   const cambiar = (i, cambios) => setLineas((ls) => ls.map((l, j) => (j === i ? { ...l, ...cambios } : l)));
-  const total = centavos(lineas.reduce((a, l) => a + (Number(l.cantidad) || 0) * (Number(l.costo) || 0), 0));
+  const calculadas = lineas.map(calcular);
+  const total = centavos(calculadas.reduce((a, c) => a + c.total, 0));
   const campo = (k) => (e) => setSoporte((s) => ({ ...s, [k]: e.target.value }));
 
   let bloqueo = "";
   if (!proveedor) bloqueo = "Elige el proveedor.";
   else if (lineas.length === 0) bloqueo = "Agrega lo que se compró.";
-  else if (lineas.some((l) => !(Number(l.cantidad) > 0) || !(Number(l.costo) > 0))) bloqueo = "Cada línea lleva cantidad y costo mayores que cero.";
-  else if (soporte.tipo_soporte === "factura_electronica" && !soporte.cufe.trim()) bloqueo = "Una factura electrónica lleva su CUFE.";
+  else {
+    // Lo que se valida es el costo tal como viaja a la API (10 decimales).
+    const i = calculadas.findIndex((c) => !(c.cantidad > 0) || !(Number(costoParaApi(c.costo)) > 0));
+    if (i >= 0) bloqueo = `Escribe cuánto llegó y cuánto se pagó de ${lineas[i].nombre}.`;
+    else if (soporte.tipo_soporte === "factura_electronica" && !soporte.cufe.trim()) bloqueo = "Una factura electrónica lleva su CUFE.";
+  }
 
   const guardar = async (e) => {
     e.preventDefault();
@@ -83,10 +113,11 @@ function ModalCompra({ onClose, onRegistrada }) {
         proveedor_id: proveedor.id, tipo_soporte: soporte.tipo_soporte, numero_soporte: soporte.numero_soporte || null,
         fecha_soporte: soporte.fecha_soporte || null, cufe: soporte.tipo_soporte === "factura_electronica" ? soporte.cufe : null,
         notas: soporte.notas || null,
-        // Las columnas guardan 3 decimales en cantidad y 4 en costo.
-        lineas: lineas.map((l) => ({
-          [`${l.tipo}_id`]: l.id, cantidad: Math.round(Number(l.cantidad) * 1000) / 1000,
-          costo_unit: Math.round(Number(l.costo) * 10000) / 10000, impuesto_id: l.impuesto_id || null,
+        // Cantidad en la unidad mínima (3 decimales) y costo por unidad con 10:
+        // así cantidad × costo vuelve a dar el total pagado.
+        lineas: lineas.map((l, i) => ({
+          [`${l.tipo}_id`]: l.id, cantidad: calculadas[i].cantidad,
+          costo_unit: costoParaApi(calculadas[i].costo), impuesto_id: l.impuesto_id || null,
         })),
       });
       onRegistrada(r);
@@ -122,25 +153,48 @@ function ModalCompra({ onClose, onRegistrada }) {
           <Campo etiqueta="CUFE"><input className="inp" value={soporte.cufe} onChange={campo("cufe")} /></Campo>
         )}
 
-        <Seccion etiqueta="Lo que se compró (costo por unidad, impuestos incluidos)">
+        <Seccion etiqueta="Lo que llegó: cuánto y cuánto se pagó (impuestos incluidos)">
           <BuscarItem onElegir={agregar} />
-          {lineas.map((l, i) => (
+          {lineas.map((l, i) => {
+            const c = calculadas[i];
+            const opciones = medidas(l.unidad);
+            return (
             <div key={`${l.tipo}-${l.id}`} className="card" style={{ padding: 10, display: "flex", flexDirection: "column", gap: 8 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
                 <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
                   <strong style={{ overflowWrap: "anywhere" }}>{l.nombre}</strong>
                   <span className="muted num" style={{ fontSize: 12 }}>
-                    {l.tipo === "insumo" ? `Insumo, en ${l.unidad}` : "Producto"} · {fmt((Number(l.cantidad) || 0) * (Number(l.costo) || 0))}
+                    {l.tipo === "insumo" ? `Insumo, se gasta en ${l.unidad}` : "Producto"}
+                    {l.ultimo > 0 && ` · último costo ${fmtCosto(l.ultimo)} por ${l.unidad}`}
                   </span>
                 </div>
                 <button type="button" className="btn btn-g" aria-label={`Quitar ${l.nombre}`} onClick={() => setLineas((ls) => ls.filter((_, j) => j !== i))}><IconoQuitar /></button>
               </div>
-              <div style={{ display: "grid", gap: 8, gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))" }}>
-                <Campo etiqueta="Cantidad">
-                  <input className="inp num" type="number" min="0" step="any" inputMode="decimal" value={l.cantidad} onChange={(e) => cambiar(i, { cantidad: e.target.value })} />
+              <div style={{ display: "grid", gap: 8, gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))" }}>
+                <Campo etiqueta="Cuánto llegó">
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <input className="inp num" type="number" min="0" step="any" inputMode="decimal" aria-label={`Cantidad de ${l.nombre}`}
+                      style={{ minWidth: 0, flexGrow: 1 }} value={l.cantidad} onChange={(e) => cambiar(i, { cantidad: e.target.value })} />
+                    {opciones.length > 1 ? (
+                      <select className="inp" aria-label={`Medida de ${l.nombre}`} style={{ width: 70, flexShrink: 0 }}
+                        value={l.medida} onChange={(e) => {
+                      // El costo escrito era por la medida anterior: se vuelve a calcular desde el total.
+                      cambiar(i, l.fuente === "costo" ? { medida: e.target.value, fuente: "total", total: String(c.total || "") } : { medida: e.target.value });
+                    }}>
+                        {opciones.map(([m]) => <option key={m} value={m}>{m}</option>)}
+                      </select>
+                    ) : <span className="muted" style={{ alignSelf: "center", flexShrink: 0 }}>{l.unidad}</span>}
+                  </div>
                 </Campo>
-                <Campo etiqueta={`Costo/${l.unidad}`}>
-                  <input className="inp num" type="number" min="0" step="any" inputMode="decimal" value={l.costo} onChange={(e) => cambiar(i, { costo: e.target.value })} />
+                <Campo etiqueta="Total pagado">
+                  <input className="inp num" type="number" min="0" step="any" inputMode="decimal" aria-label={`Total pagado por ${l.nombre}`}
+                    value={l.fuente === "total" ? l.total : (c.total > 0 ? String(c.total) : "")}
+                    onChange={(e) => cambiar(i, { total: e.target.value, fuente: "total" })} />
+                </Campo>
+                <Campo etiqueta={`Costo por ${l.medida}`}>
+                  <input className="inp num" type="number" min="0" step="any" inputMode="decimal" aria-label={`Costo por ${l.medida} de ${l.nombre}`}
+                    value={l.fuente === "costo" ? l.costo : mostrarCosto(c.costo * c.factor)}
+                    onChange={(e) => cambiar(i, { costo: e.target.value, fuente: "costo" })} />
                 </Campo>
                 <Campo etiqueta="Impuesto">
                   <select className="inp" value={l.impuesto_id} onChange={(e) => cambiar(i, { impuesto_id: e.target.value })}>
@@ -149,8 +203,14 @@ function ModalCompra({ onClose, onRegistrada }) {
                   </select>
                 </Campo>
               </div>
+              {c.cantidad > 0 && c.costo > 0 && (
+                <span className="num" style={{ fontSize: 13, color: "var(--accent-hover)", fontWeight: 600 }}>
+                  {fmtCant(c.cantidad)} {l.unidad} a {fmtCosto(c.costo)} por {l.unidad} = {fmt(c.total)}
+                </span>
+              )}
             </div>
-          ))}
+            );
+          })}
         </Seccion>
         <Campo etiqueta="Notas (opcional)"><input className="inp" value={soporte.notas} onChange={campo("notas")} /></Campo>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>

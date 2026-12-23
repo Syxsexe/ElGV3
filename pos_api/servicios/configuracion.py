@@ -4,6 +4,8 @@ pos_api/servicios/configuracion.py — Datos del negocio y catálogos editables.
 Nada de esto se borra: lo referencian ventas, turnos y torneos viejos. Lo que
 ya no se usa se desactiva y deja de ofrecerse en las pantallas.
 """
+import base64
+import binascii
 import re
 
 from pos_api.auditoria import auditar
@@ -27,7 +29,8 @@ def obtener_empresa(conn) -> dict | None:
                   ti.nombre AS tipo_identificacion_nombre, t.numero_identificacion, t.direccion,
                   t.municipio_id, m.nombre AS municipio, d.nombre AS departamento,
                   t.telefono, t.email, t.responsable_iva,
-                  e.regimen_tributario, e.responsable_inc, e.precios_incluyen_impuestos, e.mensaje_ticket
+                  e.regimen_tributario, e.responsable_inc, e.precios_incluyen_impuestos, e.mensaje_ticket,
+                  e.menu_qr IS NOT NULL AS tiene_menu_qr, e.menu_qr_actualizado
              FROM empresa e
              JOIN terceros t ON t.id = e.tercero_id
              LEFT JOIN tipos_identificacion ti ON ti.id = t.tipo_identificacion_id
@@ -62,6 +65,54 @@ def editar_empresa(conn, actor: Usuario, cambios: dict) -> dict:
     auditar(conn, actor.id, "sistema", f"Editó los datos del negocio: {describir_cambios(cambios)}",
             "terceros", actual["tercero_id"])
     return obtener_empresa(conn)
+
+
+# ── QR del menú ─────────────────────────────────────────────────────────────
+
+MENU_QR_MAX = 1024 * 1024
+# Los primeros bytes de cada formato: el tipo se comprueba, no se cree.
+_FIRMAS = {"image/png": (b"\x89PNG\r\n\x1a\n",), "image/jpeg": (b"\xff\xd8\xff",), "image/webp": (b"RIFF",)}
+_DATA_URL = re.compile(r"data:(image/(?:png|jpeg|webp));base64,(.+)", re.DOTALL)
+
+
+def obtener_menu_qr(conn) -> dict:
+    fila = conn.execute("SELECT menu_qr, menu_qr_tipo, menu_qr_actualizado FROM empresa").fetchone()
+    if fila is None or fila["menu_qr"] is None:
+        raise NoEncontrado("No hay imagen del menú: súbela en Configuración.")
+    datos = base64.b64encode(bytes(fila["menu_qr"])).decode()
+    return {"imagen": f"data:{fila['menu_qr_tipo']};base64,{datos}", "actualizado": fila["menu_qr_actualizado"]}
+
+
+def guardar_menu_qr(conn, actor: Usuario, data_url: str) -> dict:
+    """data_url: "data:image/png;base64,…" (PNG, JPEG o WebP, hasta 1 MB)."""
+    m = _DATA_URL.fullmatch(data_url.strip())
+    if not m:
+        raise ErrorNegocio("La imagen debe ser PNG, JPG o WebP.")
+    tipo = m.group(1)
+    try:
+        datos = base64.b64decode(m.group(2), validate=True)
+    except (binascii.Error, ValueError):
+        raise ErrorNegocio("La imagen llegó dañada: vuelve a elegirla.") from None
+    if len(datos) > MENU_QR_MAX:
+        raise ErrorNegocio("La imagen pesa más de 1 MB: usa una más pequeña.")
+    if not datos.startswith(_FIRMAS[tipo]) or (tipo == "image/webp" and datos[8:12] != b"WEBP"):
+        raise ErrorNegocio("El archivo no es una imagen PNG, JPG o WebP.")
+    fila = conn.execute(
+        "UPDATE empresa SET menu_qr = %s, menu_qr_tipo = %s, menu_qr_actualizado = now() RETURNING tercero_id",
+        (datos, tipo)).fetchone()
+    if fila is None:
+        raise NoEncontrado("El negocio no está configurado: corre python -m pos_api.configurar.")
+    auditar(conn, actor.id, "sistema", f"Cambió la imagen del menú (QR), {len(datos) // 1024} KB",
+            "terceros", fila["tercero_id"])
+    return obtener_menu_qr(conn)
+
+
+def quitar_menu_qr(conn, actor: Usuario) -> None:
+    fila = conn.execute(
+        """UPDATE empresa SET menu_qr = NULL, menu_qr_tipo = NULL, menu_qr_actualizado = NULL
+            WHERE menu_qr IS NOT NULL RETURNING tercero_id""").fetchone()
+    if fila is not None:
+        auditar(conn, actor.id, "sistema", "Quitó la imagen del menú (QR)", "terceros", fila["tercero_id"])
 
 
 def tipos_identificacion(conn) -> list[dict]:

@@ -98,6 +98,10 @@ export const api = {
 
   empresa: () => request("/config/empresa"),
   editarEmpresa: (body) => request("/config/empresa", { method: "PATCH", body }),
+  // QR del menú: {imagen: data URL, actualizado}; 404 si no hay.
+  menuQr: () => request("/config/menu-qr"),
+  subirMenuQr: (imagen) => request("/config/menu-qr", { method: "PUT", body: { imagen } }),
+  quitarMenuQr: () => request("/config/menu-qr", { method: "DELETE" }),
   tiposIdentificacion: () => request("/config/tipos-identificacion"),
   municipios: (q) => request(`/config/municipios?q=${encodeURIComponent(q)}`),
   cajas: () => request("/config/cajas"),

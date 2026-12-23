@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
 import BuscarMunicipio from "../components/BuscarMunicipio";
+import { EditorMenuQr } from "../components/MenuQr";
 import { Campo, ErrorBanner } from "../components/Modal";
 import { olvidarEmpresa } from "../imprimir";
 import { unaVez } from "../formularios";
@@ -285,6 +286,7 @@ export default function Configuracion() {
         ))}
       </div>
       {seccion === "negocio" && <Negocio />}
+      {seccion === "negocio" && <EditorMenuQr />}
       {seccion === "cajas" && <Cajas />}
       {AYUDAS[seccion] && <ListaSimple key={seccion} catalogo={seccion} ayuda={AYUDAS[seccion]} />}
     </div>

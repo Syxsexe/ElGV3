@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { api } from "../api";
 import BuscarTercero from "../components/BuscarTercero";
 import Catalogo from "../components/Catalogo";
+import { BotonMenuQr } from "../components/MenuQr";
 import ElegirCombo from "../components/ElegirCombo";
 import ElegirToppings from "../components/ElegirToppings";
 import Modal, { Campo, ErrorBanner, Seccion } from "../components/Modal";
@@ -646,10 +647,13 @@ export default function Cuentas() {
           {!isMobile && <div className="muted" style={{ fontSize: 14 }}>Consumos por mesa o por nombre, para cobrar después</div>}
         </div>
         {mostrarLista && (
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap", justifyContent: "flex-end" }}>
+          <BotonMenuQr />
           <button type="button" className="btn btn-p" onClick={() => setAbriendo(true)}>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M12 5v14M5 12h14" /></svg>
             Abrir cuenta
           </button>
+          </div>
         )}
       </header>
 

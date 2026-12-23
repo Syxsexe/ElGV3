@@ -4,6 +4,7 @@ import { api } from "../api";
 import BuscarTercero from "../components/BuscarTercero";
 import Catalogo from "../components/Catalogo";
 import ElegirCombo from "../components/ElegirCombo";
+import { BotonMenuQr } from "../components/MenuQr";
 import ElegirToppings from "../components/ElegirToppings";
 import { ErrorBanner } from "../components/Modal";
 import PagoModal from "../components/PagoModal";
@@ -223,9 +224,12 @@ export default function Venta() {
 
   return (
     <>
-      <header style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-        <h1 style={{ fontSize: isMobile ? 26 : 30 }}>Nueva venta</h1>
-        {!isMobile && <div className="muted" style={{ fontSize: 14 }}>Turno #{turno.numero}</div>}
+      <header style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+          <h1 style={{ fontSize: isMobile ? 26 : 30 }}>Nueva venta</h1>
+          {!isMobile && <div className="muted" style={{ fontSize: 14 }}>Turno #{turno.numero}</div>}
+        </div>
+        <BotonMenuQr />
       </header>
       <ErrorBanner mensaje={errorTurno} />
       <ErrorBanner mensaje={aviso} />

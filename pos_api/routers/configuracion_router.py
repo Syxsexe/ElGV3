@@ -94,6 +94,31 @@ def patch_empresa(body: EditarEmpresa, actor: Usuario = Depends(editor)):
         return servicio.editar_empresa(conn, actor, cambios_enviados(body, _EMPRESA_OBLIGATORIOS))
 
 
+# ── QR del menú (antes de /{catalogo}, que atraparía "menu-qr") ────────────
+
+class MenuQr(BaseModel):
+    # 1 MB en base64 son ~1,4 millones de caracteres; el servicio mide los bytes reales.
+    imagen: Annotated[str, Field(max_length=1_500_000)]
+
+
+@router.get("/menu-qr")
+def get_menu_qr(_: Usuario = Depends(usuario_actual)):
+    with transaccion() as conn:
+        return servicio.obtener_menu_qr(conn)
+
+
+@router.put("/menu-qr")
+def put_menu_qr(body: MenuQr, actor: Usuario = Depends(editor)):
+    with transaccion() as conn:
+        return servicio.guardar_menu_qr(conn, actor, body.imagen)
+
+
+@router.delete("/menu-qr", status_code=status.HTTP_204_NO_CONTENT)
+def delete_menu_qr(actor: Usuario = Depends(editor)):
+    with transaccion() as conn:
+        servicio.quitar_menu_qr(conn, actor)
+
+
 @router.get("/tipos-identificacion")
 def get_tipos_identificacion(_: Usuario = Depends(usuario_actual)):
     with transaccion() as conn:

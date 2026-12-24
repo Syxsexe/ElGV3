@@ -26,7 +26,7 @@ from pos_api.config import CORS_ORIGINS, DATABASE_URL
 from pos_api.db import abrir_pool, cerrar_pool, migraciones_pendientes, transaccion
 from pos_api.routers import (auditoria_router, auth_router, caja_router, catalogo_router, configuracion_router,
                              compras_router, credito_router, documentos_router, terceros_router, torneos_router,
-                             reportes_router, usuarios_router, ventas_router)
+                             libros_router, reportes_router, usuarios_router, ventas_router)
 
 
 @asynccontextmanager
@@ -51,6 +51,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Content-Disposition"],  # el nombre de los Excel que se descargan
 )
 
 errores.registrar(app)
@@ -67,6 +68,7 @@ app.include_router(compras_router.router)
 app.include_router(torneos_router.router)
 app.include_router(documentos_router.router)
 app.include_router(reportes_router.router)
+app.include_router(libros_router.router)
 
 
 @app.get("/salud")

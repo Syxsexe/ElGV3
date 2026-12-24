@@ -18,6 +18,7 @@ import Proveedores from "./pages/Proveedores";
 import Gastos from "./pages/Gastos";
 import Torneos from "./pages/Torneos";
 import Documentos from "./pages/Documentos";
+import Libros from "./pages/Libros";
 import Reportes from "./pages/Reportes";
 
 export default function App() {
@@ -43,6 +44,7 @@ export default function App() {
         <Route path="/torneos" element={<Torneos />} />
         <Route path="/documentos" element={<Documentos />} />
         <Route path="/reportes" element={<Reportes />} />
+        <Route path="/libros" element={<Libros />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

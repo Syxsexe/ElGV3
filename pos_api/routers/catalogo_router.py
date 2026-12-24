@@ -16,7 +16,7 @@ from pos_api.modelos import (Cantidad, CantidadNoNegativa, CostoUnitario, Dinero
                              TextoOpcional, cambios_enviados)
 from pos_api.seguridad import Usuario, requiere_alguno, requiere_permiso, usuario_actual
 from pos_api.servicios import catalogo as servicio
-from pos_api.servicios import conteo
+from pos_api.servicios import conteo, excel, exportar_inventario
 from pos_api.servicios import importacion
 
 router = APIRouter(prefix="/catalogo", tags=["catalogo"])
@@ -180,6 +180,15 @@ def _lineas(lista: list[BaseModel] | None) -> list[dict] | None:
 
 
 # ── Consulta para todos ─────────────────────────────────────────────────────
+
+@router.get("/exportar")
+def get_exportar(_: Usuario = Depends(lector)):
+    """El inventario completo en Excel (con costos: quien ve la pantalla de Inventario)."""
+    with transaccion() as conn:
+        ahora = conn.execute("SELECT now() AS ahora").fetchone()["ahora"]
+        wb = exportar_inventario.generar(conn, ahora)
+    return excel.responder(wb, f"Inventario {ahora:%Y-%m-%d}.xlsx")
+
 
 @router.get("/vendibles")
 def get_vendibles(q: str | None = None, tipo: TipoArticulo | None = None,

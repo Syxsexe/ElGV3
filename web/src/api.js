@@ -78,6 +78,34 @@ async function request(path, { method = "GET", body } = {}) {
   return data;
 }
 
+// Baja un archivo (Excel) de la API con la sesión y lo guarda con el nombre
+// que manda el servidor (o el indicado si no manda ninguno).
+export async function descargar(path, nombre) {
+  const token = getToken();
+  const res = await fetch(`${API_BASE}${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  if (res.status === 401 && token) {
+    clearToken();
+    notificarNoAutorizado();
+    throw new ApiError("Sesión expirada, vuelve a ingresar.", 401);
+  }
+  if (!res.ok) {
+    let data = null;
+    try { data = await res.json(); } catch { data = null; }
+    throw new ApiError(mensajeDeError(data, res.status), res.status);
+  }
+  const cabecera = res.headers.get("Content-Disposition") || "";
+  const m = cabecera.match(/filename\*=UTF-8''([^;]+)/);
+  const archivo = m ? decodeURIComponent(m[1]) : nombre;
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = archivo;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
 export const api = {
   login: (usuario, contrasena) =>
     request("/auth/login", { method: "POST", body: { usuario, contrasena } }),
@@ -239,6 +267,7 @@ export const api = {
 
   inicio: () => request("/inicio"),
   reporte: (desde, hasta) => request(`/reportes?desde=${desde}&hasta=${hasta}`),
+  libroDiario: (desde, hasta) => request(`/libros/diario?desde=${desde}&hasta=${hasta}`),
   ventasDelRango: (desde, hasta, q, desdeFila = 0) =>
     request(`/reportes/ventas?${new URLSearchParams(Object.entries({ desde, hasta, q, desde_fila: desdeFila }).filter(([, v]) => v !== "" && v != null))}`),
 

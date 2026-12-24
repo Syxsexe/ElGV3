@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "../api";
+import { api, descargar } from "../api";
 import { useAuth } from "../AuthContext";
 import EditorCombo from "../components/EditorCombo";
 import Conteo from "../components/Conteo";
@@ -571,6 +571,7 @@ export default function Inventario() {
   const [catalogos, setCatalogos] = useState({ categorias: [], impuestos: [], insumos: [], productos: [], unidades: [], adicionales: [] });
   const [editando, setEditando] = useState(null); // {id} | {nuevo: true}
   const [importando, setImportando] = useState(false);
+  const [exportando, setExportando] = useState(false);
   const [error, setError] = useState("");
 
   const cargarCatalogos = useCallback(() => Promise.all([
@@ -618,7 +619,17 @@ export default function Inventario() {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      <h1 style={{ fontSize: 28 }}>Inventario</h1>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+        <h1 style={{ fontSize: 28 }}>Inventario</h1>
+        <button type="button" className="btn btn-s" disabled={exportando} title="Todo el inventario, con costos y márgenes"
+          onClick={() => {
+            setError("");
+            setExportando(true);
+            descargar("/catalogo/exportar", "Inventario.xlsx").catch((err) => setError(err.message)).finally(() => setExportando(false));
+          }}>
+          {exportando ? "Generando…" : "Exportar a Excel"}
+        </button>
+      </div>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
         {PESTANAS.filter(([clave]) => clave !== "conteo" || puede("inventario.editar")).map(([clave, etiqueta]) => (
           <button key={clave} type="button" className={`pill${pestana === clave ? " on" : ""}`}
